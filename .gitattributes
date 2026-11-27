@@ -1,0 +1,7 @@
+# keep the repository in LF, Windows batch files in CRLF
+* text=auto eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.png binary
+*.wav binary
+*.mp3 binary

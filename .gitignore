@@ -1,0 +1,14 @@
+# build output
+build/
+dist/
+out/
+tests/render
+tests/lfo_sync
+tests/render.exe
+*.o
+
+# audio / images produced by the harness
+*.wav
+*.mp3
+*.png
+!/docs/chord15-header.png
