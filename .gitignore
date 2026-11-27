@@ -12,3 +12,8 @@ tests/render.exe
 *.mp3
 *.png
 !/docs/chord15-header.png
+!/Assets/board-top.png
+!/Assets/board-lights.png
+!/Assets/board-silkscreen.png
+!/Assets/chord15-icon.png
+!/Assets/sxlab-white-pd.png

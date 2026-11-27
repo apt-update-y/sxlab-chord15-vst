@@ -15,6 +15,7 @@ FetchContent_Declare(JUCE
 FetchContent_MakeAvailable(JUCE)
 
 juce_add_plugin(Chord15
+    ICON_BIG Assets/chord15-icon.png
     COMPANY_NAME "Pixel & Glitch"
     BUNDLE_ID "io.github.chord15vst"
     IS_SYNTH TRUE
@@ -40,8 +41,14 @@ target_compile_definitions(Chord15 PUBLIC
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_DISPLAY_SPLASH_SCREEN=0)
 
+juce_add_binary_data(Chord15Assets SOURCES
+    Assets/board-top.png
+    Assets/board-lights.png
+    Assets/sxlab-white-pd.png)
+
 target_link_libraries(Chord15
     PRIVATE
+        Chord15Assets
         juce::juce_audio_utils
     PUBLIC
         juce::juce_recommended_config_flags

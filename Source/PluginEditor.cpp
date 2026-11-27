@@ -1,4 +1,5 @@
 #include "PluginEditor.h"
+#include <BinaryData.h>
 
 #include <cmath>
 
@@ -6,21 +7,62 @@
 namespace
 {
     constexpr float panelScale = 1.35f;
-    constexpr int kX[] = {132, 272, 410}, kY[] = {40, 163, 284};
+    // 3386P travel on the Chord hardware, confirmed by its author.
+    constexpr float boardRotaryStart = juce::MathConstants<float>::pi * (7.0f / 6.0f);
+    constexpr float boardRotaryEnd = juce::MathConstants<float>::pi * (17.0f / 6.0f);
+    constexpr int kX[] = {133, 271, 408}, kY[] = {33, 154, 276};
 
-    constexpr int switchY[] = {113,244,92,169,245};
+    constexpr int switchY[] = {105, 234, 84, 161, 237};
+    // Bounds of the dark inserts in the Cycles render, at half image resolution.
+    const juce::Rectangle<float> switchFaces[] = {
+        { 17.0f, 96.5f, 7.5f, 17.0f },
+        { 17.0f, 225.5f, 7.5f, 17.0f },
+        { 516.5f, 76.5f, 8.0f, 17.0f },
+        { 516.5f, 153.0f, 8.0f, 17.0f },
+        { 516.5f, 229.5f, 8.0f, 17.0f }
+    };
+    constexpr float boardWidth = 541.0f, boardHeight = 339.0f;
+    constexpr float panelPadding = 12.0f;
+    constexpr float footerY = 351.0f, footerHeight = 50.0f;
+    constexpr double introHoldMs = 700.0;
+    constexpr double introGlitchMs = 300.0;
+    constexpr double introDurationMs = introHoldMs + introGlitchMs;
 
-    void lamp (juce::Graphics& g, float x, float y, float power)
+    juce::AffineTransform panelTransform()
     {
-        g.setColour (juce::Colour (0xff54545a));
-        g.fillRoundedRectangle (x-5, y-9, 10, 18, 1.5f);
-        g.setColour (juce::Colour (0xff343338));
-        g.fillRect (x-4, y-6, 8.0f, 12.0f);
-        g.setGradientFill (juce::ColourGradient (juce::Colours::floralwhite.withAlpha (power * 0.85f),
-            x,y, juce::Colours::transparentWhite, x+13,y,true));
-        g.fillEllipse (x-13,y-13,26,26);
-        g.setColour (juce::Colour (0xff69686a).interpolatedWith (juce::Colours::white, std::sqrt (power)));
-        g.fillRoundedRectangle (x-3.6f,y-4,7.2f,8,1.8f);
+        return juce::AffineTransform::translation (panelPadding, panelPadding).scaled (panelScale);
+    }
+
+    const juce::Image& boardImage()
+    {
+        static const auto image = juce::ImageFileFormat::loadFrom (
+            BinaryData::boardtop_png, BinaryData::boardtop_pngSize);
+        return image;
+    }
+
+    constexpr juce::Point<int> ledPixels[] = {
+        { 344, 66 }, { 738, 66 }, { 344, 309 }, { 738, 309 },
+        { 344, 550 }, { 738, 550 }, { 84, 212 }, { 84, 470 },
+        { 998, 172 }, { 998, 325 }, { 998, 478 }
+    };
+    constexpr int lightTile = 144;
+    constexpr int lightColumns = 4;
+
+    void light (juce::Graphics& g, int index, float level)
+    {
+        if (level <= 0.0f)
+            return;
+
+        static const auto atlas = juce::ImageFileFormat::loadFrom (
+            BinaryData::boardlights_png, BinaryData::boardlights_pngSize);
+        const auto c = ledPixels[index];
+        juce::Graphics::ScopedSaveState saved (g);
+        g.addTransform (juce::AffineTransform::translation (
+            c.x * 0.5f - lightTile * 0.25f, c.y * 0.5f - lightTile * 0.25f));
+        g.setOpacity (level);
+        g.drawImage (atlas, 0, 0, lightTile / 2, lightTile / 2,
+                     index % lightColumns * lightTile, index / lightColumns * lightTile,
+                     lightTile, lightTile);
     }
 
 }
@@ -54,9 +96,57 @@ void Chord15LookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int 
     const auto c = juce::Rectangle<int> (x, y, width, height).toFloat().getCentre();
     const float side = juce::jmin ((float) width, (float) height) - 8.0f;
     const auto face = juce::Rectangle<float> (c.x - side / 2, c.y - side / 2, side, side);
+    const bool isBoardKnob = slider.getComponentID() == "board-knob";
+    const float angle = (sliderPos - 0.5f) * (rotaryEndAngle - rotaryStartAngle);
+
+    const bool isGain = slider.getComponentID() == "gain-knob";
+    if ((isBoardKnob || isGain) && boardImage().isValid())
+    {
+        const auto& image = boardImage();
+        juce::Point<float> pivot;
+        juce::AffineTransform transform;
+        float radius;
+        if (isGain)
+        {
+            const float scale = side / 122.0f;
+            // Use the same part of the Cycles render as the UNISON knob.
+            transform = juce::AffineTransform::scale (scale)
+                .translated (face.getX() - 205.0f * scale, face.getY() - 4.0f * scale);
+            pivot = juce::Point<float> (266.5f, 57.0f).transformedBy (transform);
+            radius = 41.0f * scale;
+            juce::Graphics::ScopedSaveState saved (g);
+            juce::Path square;
+            square.addRectangle (face);
+            g.reduceClipRegion (square);
+            g.setOpacity (1.0f);
+            g.drawImageTransformed (image, transform);
+        }
+        else
+        {
+            // Rotate the inset cap from the same registered render as the background.
+            const auto bounds = slider.getBounds();
+            const int col = juce::roundToInt ((bounds.getCentreX() / panelScale - panelPadding - kX[0]) / 137.5f);
+            const int row = juce::roundToInt ((bounds.getCentreY() / panelScale - panelPadding - kY[0]) / 121.25f);
+            constexpr float capX[] = { 133.25f, 270.5f, 407.75f };
+            constexpr float capY[] = { 28.5f, 149.75f, 271.0f };
+            pivot = { (capX[juce::jlimit (0, 2, col)] + panelPadding) * panelScale - (float) bounds.getX(),
+                      (capY[juce::jlimit (0, 2, row)] + panelPadding) * panelScale - (float) bounds.getY() };
+            radius = 20.5f * panelScale;
+            transform = juce::AffineTransform::scale (boardWidth * panelScale / (float) image.getWidth(),
+                                                       boardHeight * panelScale / (float) image.getHeight())
+                .translated (panelPadding * panelScale - (float) bounds.getX(),
+                             panelPadding * panelScale - (float) bounds.getY());
+        }
+
+        juce::Path clip;
+        clip.addEllipse (pivot.x - radius, pivot.y - radius, 2 * radius, 2 * radius);
+        juce::Graphics::ScopedSaveState saved (g);
+        g.reduceClipRegion (clip);
+        g.setOpacity (1.0f);
+        g.drawImageTransformed (image, transform.rotated (angle, pivot.x, pivot.y));
+        return;
+    }
     const auto blue = slider.isEnabled() ? juce::Colour (0xff07509b) : juce::Colour (0xff303945);
-    g.setColour (juce::Colours::black.withAlpha (0.75f));
-    g.fillRoundedRectangle (face.translated (4.0f, 5.0f), 4.0f);
     g.setGradientFill (juce::ColourGradient (blue.brighter (0.22f), face.getTopLeft(),
                                            blue.darker (0.55f), face.getBottomRight(), false));
     g.fillRoundedRectangle (face, 3.0f);
@@ -77,7 +167,6 @@ void Chord15LookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int 
     arrow.lineTo (5.0f, -15.0f);
     arrow.lineTo (13.0f, -15.0f);
     arrow.closeSubPath();
-    const float angle = (sliderPos - 0.5f) * (rotaryEndAngle - rotaryStartAngle) * 0.55f;
     arrow.applyTransform (juce::AffineTransform::scale (side / 102.0f).rotated (angle).translated (c.x, c.y));
     g.setColour (juce::Colour (0xff001b41).withAlpha (0.65f));
     g.fillPath (arrow, juce::AffineTransform::translation (2.0f, 3.0f));
@@ -97,13 +186,18 @@ void Chord15LookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& 
         g.drawRoundedRectangle (r.reduced (0.5f), 3.0f, 1.0f);
         return;
     }
-    g.setColour (juce::Colour (highlighted ? 0xff86858a : 0xff626166));
-    g.fillRoundedRectangle (r, 9 * panelScale);
-    const auto well = r.reduced (4 * panelScale, 11 * panelScale);
-    g.setColour (juce::Colour (0xff26272a));
-    g.fillRoundedRectangle (well, 4 * panelScale);
-    g.setColour (juce::Colour (down ? 0xff38373b : 0xff535257));
-    g.fillRect (well.reduced (panelScale, 6 * panelScale).translated (0, down ? 2 * panelScale : 0));
+    if (down || highlighted || b.hasKeyboardFocus (false))
+    {
+        const int index = static_cast<int> (b.getProperties().getWithDefault ("boardSwitch", -1));
+        if (! juce::isPositiveAndBelow (index, (int) std::size (switchFaces)))
+            return;
+
+        const auto face = switchFaces[index].transformedBy (panelTransform())
+            .translated (-(float) b.getX(), -(float) b.getY());
+        g.setColour (down ? juce::Colours::black.withAlpha (0.25f)
+                          : juce::Colours::white.withAlpha (0.12f));
+        g.fillRoundedRectangle (face, 0.45f * panelScale);
+    }
 }
 
 void Chord15LookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& button, bool highlighted, bool)
@@ -121,7 +215,8 @@ Chord15Editor::Chord15Editor (Chord15Processor& p)
     : AudioProcessorEditor (&p), proc (p), apvts (p.apvts)
 {
     setLookAndFeel (&lnf);
-    setSize (730, 529);
+    setSize (juce::roundToInt ((boardWidth + 2 * panelPadding) * panelScale),
+             juce::roundToInt ((footerY + footerHeight + 2 * panelPadding) * panelScale));
     setResizable (false, false);
 
     struct Main { juce::Slider* s; const char* id; };
@@ -138,10 +233,10 @@ Chord15Editor::Chord15Editor (Chord15Processor& p)
     for (int i = 0; i < 6; ++i)
     {
         auto& s = *mains[i].s;
+        s.setComponentID ("board-knob");
         s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
         s.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-        s.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f,
-                               juce::MathConstants<float>::pi * 2.75f, true);
+        s.setRotaryParameters (boardRotaryStart, boardRotaryEnd, true);
         s.onValueChange = [this] { repaint(); };
         addAndMakeVisible (s);
         *atts[i] = std::make_unique<SliderAtt> (apvts, mains[i].id, s);
@@ -150,18 +245,18 @@ Chord15Editor::Chord15Editor (Chord15Processor& p)
     // LFO editor: one rate knob and one shape knob, retargeted by the LFO TGT selector
     for (auto* s : { &knobLfoSpd, &knobLfoWf })
     {
+        s->setComponentID ("board-knob");
         s->setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
         s->setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-        s->setRotaryParameters (juce::MathConstants<float>::pi * 1.25f,
-                                juce::MathConstants<float>::pi * 2.75f, true);
+        s->setRotaryParameters (boardRotaryStart, boardRotaryEnd, true);
         s->onValueChange = [this] { repaint(); };
         addAndMakeVisible (*s);
     }
 
+    knobLfoTgt.setComponentID ("board-knob");
     knobLfoTgt.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
     knobLfoTgt.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-    knobLfoTgt.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f,
-                                    juce::MathConstants<float>::pi * 2.75f, true);
+    knobLfoTgt.setRotaryParameters (boardRotaryStart, boardRotaryEnd, true);
     knobLfoTgt.setRange (1.0, 6.0, 1.0);
     knobLfoTgt.setValue (selectedLfo + 1, juce::dontSendNotification);
     knobLfoTgt.onValueChange = [this]
@@ -172,10 +267,10 @@ Chord15Editor::Chord15Editor (Chord15Processor& p)
 
     attachLfo (selectedLfo);
 
+    knobGain.setComponentID ("gain-knob");
     knobGain.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
     knobGain.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-    knobGain.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f,
-                                  juce::MathConstants<float>::pi * 2.75f, true);
+    knobGain.setRotaryParameters (boardRotaryStart, boardRotaryEnd, true);
     knobGain.onValueChange = [this] { repaint(); };
     addAndMakeVisible (knobGain);
     gainAtt = std::make_unique<SliderAtt> (apvts, "gain", knobGain);
@@ -304,6 +399,13 @@ juce::String Chord15Editor::valueText (const juce::Slider& s) const
 
 void Chord15Editor::timerCallback()
 {
+    if (! introFinished && introStartMs > 0.0
+        && juce::Time::getMillisecondCounterHiRes() - introStartMs >= introDurationMs)
+    {
+        introFinished = true;
+        startTimerHz (20);
+    }
+
     const int engine = (int) std::lround (apvts.getRawParameterValue ("engine")->load());
 
     if (engine != lastEngine)
@@ -341,83 +443,134 @@ void Chord15Editor::timerCallback()
 //==============================================================================
 void Chord15Editor::paint (juce::Graphics& g)
 {
-    g.fillAll (juce::Colour (0xff121419));
-    g.addTransform (juce::AffineTransform::scale (panelScale));
-    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff1c1d22),0,0,
-                                             juce::Colour (0xff090a0d),530,348,false));
-    g.fillRoundedRectangle (0,1,541,346,19);
-    for (int y : {34,320})
-        for (int x : {26,514})
-        {
-            g.setGradientFill (juce::ColourGradient (juce::Colour (0xff98989b),(float)x-15,(float)y-20,
-                juce::Colour (0xff47474b),(float)x+18,(float)y+18,false));
-            g.fillEllipse ((float)x-24,(float)y-24,48,48);
-            g.setColour (juce::Colour (0xff08090a));
-            g.fillEllipse ((float)x-17,(float)y-17,34,34);
-        }
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff20262f), 0, 0,
+                                             juce::Colour (0xff11151c), 0, (float) getHeight(), false));
+    g.fillRect (getLocalBounds());
+    g.addTransform (panelTransform());
 
-    juce::Path routes;
-    routes.startNewSubPath (172,40); routes.cubicTo (193,40,202,48,202,72);
-    routes.lineTo (202,98); routes.quadraticTo (202,131,236,133);
-    routes.startNewSubPath (172,163); routes.lineTo (236,163);
-    routes.startNewSubPath (172,284); routes.cubicTo (195,284,202,273,202,250);
-    routes.lineTo (202,224); routes.quadraticTo (202,190,236,190);
-    g.setColour (juce::Colour (0xffb1afb0));
-    g.strokePath (routes, juce::PathStrokeType (1.8f));
-    g.strokePath (routes, juce::PathStrokeType (1.8f),
-                  juce::AffineTransform::scale (-1,1).translated (542,0));
-
-    auto label = [&g] (const juce::String& t, float x, float y, float h, float rotation = 0.0f)
+    g.setColour (juce::Colours::black.withAlpha (0.38f));
+    g.fillRoundedRectangle (-1, 2, boardWidth + 2, boardHeight + 3, 20);
+    g.setOpacity (1.0f);
     {
-        juce::Graphics::ScopedSaveState save (g);
-        g.addTransform (juce::AffineTransform::rotation (rotation).translated (x,y));
-        juce::Font f (juce::FontOptions (h,juce::Font::bold));
-        f.setHorizontalScale (0.70f);
-        g.setFont (f);
-        g.setColour (juce::Colour (0xffb9b8b9));
-        g.drawText (t,-39,-11,78,22,juce::Justification::centred,false);
+        juce::Graphics::ScopedSaveState saved (g);
+        // Skip the exposed hardware highlights in the first two render pixels.
+        g.reduceClipRegion (0, 1, (int) boardWidth, (int) boardHeight - 1);
+        g.drawImage (boardImage(), juce::Rectangle<float> (0, 0, boardWidth, boardHeight),
+                     juce::RectanglePlacement::stretchToFit);
+    }
+
+    const juce::Rectangle<float> footer (0, footerY, boardWidth, footerHeight);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff1b222c), 0, footerY,
+                                             juce::Colour (0xff151a22), 0, footer.getBottom(), false));
+    g.fillRoundedRectangle (footer, 8.0f);
+    g.setColour (juce::Colour (0xff303946));
+    g.drawRoundedRectangle (footer.reduced (0.5f), 8.0f, 1.0f);
+    for (const float x : { 182.0f, 420.0f })
+        g.drawVerticalLine ((int) x, footerY + 9.0f, footer.getBottom() - 9.0f);
+
+    auto readout = [&g, this] (const juce::String& title, const juce::String& value, int x, int width)
+    {
+        g.setColour (juce::Colour (0xff8ea0b4));
+        g.setFont (lnf.mono (9.0f, juce::Font::bold));
+        g.drawText (title, x, 360, width, 12, juce::Justification::centredLeft, false);
+        g.setColour (juce::Colour (0xffdfe9f4));
+        g.setFont (lnf.mono (13.0f, juce::Font::bold));
+        g.drawText (value, x, 374, width, 16, juce::Justification::centredLeft, false);
     };
-    const char* names[] = {"UNISON","LFO SPD","SHAPE","FINE","LFO TGT","CHORD","COARSE","LFO WF","SPREAD"};
-    for (int row=0; row<3; ++row)
-    {
-        for (int col=0; col<3; ++col)
-            label (row == 0 && col == 1 ? "SPD " + rateText (knobLfoSpd.getValue())
-                                         : juce::String (names[row*3+col]), (float)kX[col], (float)kY[row]+43, 18);
-        for (int side=0; side<2; ++side)
-        {
-            int target = side==0 ? 2-row : 3+row;
-            float level = (2048.0f + (float)proc.lfoLedLevels[(size_t)target].load()) / 4096.0f;
-            lamp (g,side==0 ? 172.0f : 370.0f,(float)kY[row],juce::jlimit (0.0f,1.0f,level));
-        }
-    }
-    g.setColour (juce::Colour (0xffa3a3a5));
-    g.drawRect (250,95,42,34,1); g.drawLine (250,120,292,120);
-    label ("SX",271,108,24); label ("L A B",271,125,9);
-    juce::Path marks;
-    marks.startNewSubPath (230,314); marks.lineTo (230,254); marks.quadraticTo (230,242,244,242); marks.lineTo (268,242);
-    marks.startNewSubPath (274,242); marks.lineTo (300,242); marks.quadraticTo (312,242,312,254); marks.lineTo (312,278);
-    marks.startNewSubPath (318,295); marks.lineTo (318,286); marks.lineTo (326,286); marks.lineTo (326,295); marks.lineTo (336,295);
-    marks.startNewSubPath (356,80); marks.lineTo (361,85); marks.lineTo (369,76); marks.lineTo (373,79);
-    marks.startNewSubPath (449,84); marks.lineTo (456,76); marks.lineTo (456,84); marks.lineTo (466,75); marks.lineTo (466,84);
-    marks.startNewSubPath (205,319); marks.lineTo (210,324); marks.lineTo (217,316); marks.lineTo (222,320);
-    g.strokePath (marks,juce::PathStrokeType (1.5f)); label ("SH",327,318,13);
+    readout ("LFO SPEED", rateText (knobLfoSpd.getValue()), 199, 101);
+    readout ("LFO TARGET", valueText (knobLfoTgt), 305, 105);
+    readout ("GAIN", valueText (knobGain), 475, 60);
+}
 
-    const char* legends[] = {"SYNC","DRONE","M1","M2","M3"};
-    for (int i=0; i<5; ++i)
+void Chord15Editor::paintOverChildren (juce::Graphics& g)
+{
     {
-        bool left = i<2;
-        const float y = (float)switchY[i];
-        const bool lit = left ? (i == 0 ? syncBtn : droneBtn).getToggleState()
-                              : engineBtn[i - 2].getToggleState();
-        lamp (g,left ? 40.0f : 501.0f,y,lit ? 1.0f : 0.0f);
-        label (legends[i],left ? 56.0f : 486.0f,y,13,-juce::MathConstants<float>::halfPi);
+        juce::Graphics::ScopedSaveState saved (g);
+        g.addTransform (panelTransform());
+        g.reduceClipRegion (0, 0, (int) boardWidth, (int) boardHeight);
+        for (int row = 0; row < 3; ++row)
+            for (int side = 0; side < 2; ++side)
+            {
+                const int target = side == 0 ? 2 - row : 3 + row;
+                const float level = (2048.0f + (float) proc.lfoLedLevels[(size_t) target].load()) / 4096.0f;
+                light (g, row * 2 + side, juce::jlimit (0.0f, 1.0f, level));
+            }
+
+        light (g, 6, syncBtn.getToggleState() ? 1.0f : 0.0f);
+        light (g, 7, droneBtn.getToggleState() ? 1.0f : 0.0f);
+        for (int i = 0; i < 3; ++i)
+            light (g, 8 + i, engineBtn[i].getToggleState() ? 1.0f : 0.0f);
     }
-    label ("SETTINGS",19,177,12,-juce::MathConstants<float>::halfPi);
-    label ("CHORD",477,92,10,-juce::MathConstants<float>::halfPi);
-    label ("CHORD ARP",477,169,10,-juce::MathConstants<float>::halfPi);
-    label ("SCALE ARP",477,245,10,-juce::MathConstants<float>::halfPi);
-    label ("LFO: " + valueText (knobLfoTgt),386,371,15);
-    label (valueText (knobGain),507,371,14);
+
+    if (! introFinished)
+        paintIntro (g);
+}
+
+void Chord15Editor::paintIntro (juce::Graphics& g)
+{
+    static const auto logo = []
+    {
+        const auto image = juce::ImageFileFormat::loadFrom (
+            BinaryData::sxlabwhitepd_png, BinaryData::sxlabwhitepd_pngSize);
+        return image.isValid() ? image.getClippedImage ({ 234, 29, 1220, 898 }) : juce::Image {};
+    }();
+    if (! logo.isValid())
+    {
+        introFinished = true;
+        return;
+    }
+
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    if (introStartMs == 0.0)
+    {
+        introStartMs = now;
+        startTimerHz (60);
+    }
+
+    const float elapsed = static_cast<float> (now - introStartMs);
+    const float glitch = juce::jlimit (0.0f, 1.0f,
+        (elapsed - static_cast<float> (introHoldMs)) / static_cast<float> (introGlitchMs));
+    const float opacity = 1.0f - glitch;
+    const auto bounds = getLocalBounds().toFloat();
+    const auto centre = bounds.getCentre();
+
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff253245).withAlpha (opacity), centre,
+        juce::Colour (0xff10151e).withAlpha (opacity), bounds.getBottomRight(), true));
+    g.fillRect (bounds);
+
+    const float width = bounds.getWidth() * 0.30f;
+    const float height = width * (float) logo.getHeight() / (float) logo.getWidth();
+    const juce::Rectangle<float> logoBounds (centre.x - width / 2, centre.y - height / 2, width, height);
+    if (glitch <= 0.0f)
+    {
+        g.setOpacity (1.0f);
+        g.drawImage (logo, logoBounds);
+        return;
+    }
+
+    // Keep the image at its original scale. Each band shifts and drops out on its own frame.
+    const int frame = static_cast<int> (glitch * 10.0f);
+    constexpr int bandCount = 13;
+    const float bandHeight = height / bandCount;
+    for (int band = 0; band < bandCount; ++band)
+    {
+        const int order = (band * 7) % bandCount;
+        const float cutoff = 0.20f + 0.80f * (float) order / (bandCount - 1);
+        if (glitch >= cutoff)
+            continue;
+
+        const int step = ((band * 11 + frame * 13) % 17) - 8;
+        const float shift = (float) step * (1.5f + 3.0f * glitch);
+        const float y = logoBounds.getY() + (float) band * bandHeight;
+        const int top = juce::roundToInt (y);
+        const int bottom = juce::roundToInt (y + bandHeight);
+        juce::Graphics::ScopedSaveState saved (g);
+        g.reduceClipRegion (0, top, getWidth(), bottom - top);
+        g.setOpacity (0.16f * opacity);
+        g.drawImage (logo, logoBounds.translated (shift - 5.0f, 0));
+        g.setOpacity (opacity);
+        g.drawImage (logo, logoBounds.translated (shift, 0));
+    }
 }
 
 void Chord15Editor::resized()
@@ -425,17 +578,19 @@ void Chord15Editor::resized()
     auto place = [] (juce::Component& c,int x,int y,int w,int h)
     {
         c.setBounds (juce::Rectangle<float> ((float)x,(float)y,(float)w,(float)h)
-                     .transformedBy (juce::AffineTransform::scale (panelScale)).toNearestInt());
+                     .transformedBy (panelTransform()).toNearestInt());
     };
     juce::Slider* knobs[] = {&knobUnison,&knobLfoSpd,&knobShape,&knobFine,&knobLfoTgt,&knobChord,
                              &knobCoarse,&knobLfoWf,&knobSpread};
     for (int i=0; i<9; ++i)
         place (*knobs[i],kX[i%3]-34,kY[i/3]-34,68,68);
-    for (int i=0; i<3; ++i)
-        place (engineBtn[i],514,switchY[i+2]-28,20,56);
-    place (droneBtn,9,switchY[1]-28,20,56);
-    place (syncBtn,9,switchY[0]-28,20,56);
-    place (presetsBtn, 9, 359, 74, 24);
-    place (hardwareBtn, 90, 359, 76, 24);
-    place (knobGain,440,353,36,36);
+    juce::Button* switches[] = { &syncBtn, &droneBtn, &engineBtn[0], &engineBtn[1], &engineBtn[2] };
+    for (int i = 0; i < 5; ++i)
+    {
+        switches[i]->getProperties().set ("boardSwitch", i);
+        place (*switches[i], i < 2 ? 9 : 509, switchY[i] - 28, 24, 56);
+    }
+    place (presetsBtn, 12, 364, 74, 24);
+    place (hardwareBtn, 93, 364, 76, 24);
+    place (knobGain, 432, 358, 36, 36);
 }

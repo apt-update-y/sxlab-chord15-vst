@@ -112,4 +112,6 @@ those tables verbatim in several places and is therefore MIT as well.
 No firmware binaries, schematics or other assets from the original repository are redistributed
 here; only the source is referenced.
 
+The board surface, knobs and screws use renders from the Blender model supplied by sx107.
+
 Port: Pixel & Glitch, 2026.

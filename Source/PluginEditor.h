@@ -50,9 +50,13 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void paintOverChildren (juce::Graphics&) override;
 
 private:
     void timerCallback() override;
+    void paintIntro (juce::Graphics&);
+    double introStartMs = 0.0;
+    bool introFinished = false;
 
     void attachLfo (int index);
     void setLfoTarget (int index);
