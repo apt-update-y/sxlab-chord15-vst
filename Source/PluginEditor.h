@@ -72,7 +72,7 @@ private:
                                     juce::TextButton ("SCALE ARP") };
     juce::TextButton droneBtn { "DRONE" }, syncBtn { "SYNC" };
 
-    juce::TextButton presetsBtn { "PRESETS" };
+    juce::TextButton presetsBtn { "PRESETS" }, hardwareBtn { "HARDWARE" };
 
     using SliderAtt = juce::AudioProcessorValueTreeState::SliderAttachment;
     using BtnAtt    = juce::AudioProcessorValueTreeState::ButtonAttachment;

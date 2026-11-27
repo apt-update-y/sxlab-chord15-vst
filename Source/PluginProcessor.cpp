@@ -24,10 +24,10 @@ namespace
     };
 
     const Preset presets[] = {
-        { "Hardware M1", {} },
-        { "Glass Choir",    {{ "unison", .74f }, { "shape", .16f }, { "chord", .72f },
+        { "Hardware M1", {{ "drone", 1 }} },
+        { "Glass Choir",    {{ "drone", 1 }, { "unison", .74f }, { "shape", .16f }, { "chord", .72f },
                              { "spread", .47f }, { "lfo4_wf", .30f }, { "gain", -5 }} },
-        { "Rust Drone",     {{ "coarse", .29f }, { "shape", .86f }, { "unison", .81f },
+        { "Rust Drone",     {{ "drone", 1 }, { "coarse", .29f }, { "shape", .86f }, { "unison", .81f },
                              { "lfo1_rate", .22f }, { "lfo1_wf", .43f }, { "gain", -6 }} },
         { "Soft Keys",      {{ "drone", 0 }, { "unison", .28f }, { "shape", .12f },
                              { "lfo5_wf", .5f }, { "lfo6_wf", .5f }, { "gain", -4 }} },
@@ -35,7 +35,7 @@ namespace
                              { "lfo4_rate", .69f }, { "lfo4_wf", .68f }, { "gain", -5 }} },
         { "Scale Sparks",   {{ "engine", 2 }, { "drone", 0 }, { "sync", 1 }, { "unison", .32f },
                              { "lfo6_rate", .82f }, { "lfo6_wf", .9f }, { "gain", -6 }} },
-        { "Drifting Steps", {{ "engine", 2 }, { "chord", .30f }, { "shape", .32f },
+        { "Drifting Steps", {{ "drone", 1 }, { "engine", 2 }, { "chord", .30f }, { "shape", .32f },
                              { "lfo4_rate", .27f }, { "lfo4_wf", .94f }, { "gain", -5 }} },
     };
 }
@@ -61,9 +61,13 @@ void Chord15Processor::setCurrentProgram (int index)
         if (ranged == nullptr)
             continue;
 
+        const auto& id = ranged->getParameterID();
+        if (id == "square_shape" || id == "alternate_tuning" || id == "fine_lfo_hp")
+            continue;
+
         float value = ranged->getDefaultValue();
         for (const auto& setting : presets[index].settings)
-            if (ranged->getParameterID() == setting.first)
+            if (id == setting.first)
             {
                 value = ranged->convertTo0to1 (setting.second);
                 break;
@@ -98,7 +102,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout Chord15Processor::createLayo
         juce::StringArray { "CHORD", "CHORD ARP", "SCALE ARP" }, 0));
 
     layout.add (std::make_unique<juce::AudioParameterBool> (
-        juce::ParameterID { "drone", 1 }, "DRONE", true));
+        juce::ParameterID { "drone", 1 }, "DRONE", false));
 
     layout.add (std::make_unique<juce::AudioParameterBool> (
         juce::ParameterID { "sync", 1 }, "SYNC", false));
@@ -118,6 +122,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout Chord15Processor::createLayo
     layout.add (std::make_unique<juce::AudioParameterFloat> (
         juce::ParameterID { "gain", 1 }, "GAIN",
         juce::NormalisableRange<float> (-24.0f, 6.0f, 0.1f), 0.0f));
+
+    for (const auto& option : { std::pair { "square_shape", "Square / PWM Shape" },
+                                std::pair { "alternate_tuning", "Alternate Scale Arp Tuning" },
+                                std::pair { "fine_lfo_hp", "Fine LFO High Pass" } })
+        layout.add (std::make_unique<juce::AudioParameterBool> (
+            juce::ParameterID { option.first, 1 }, option.second, false));
 
     return layout;
 }
@@ -175,6 +185,9 @@ void Chord15Processor::readParams (chord15::Params& p)
     p.engine = pEngine != nullptr ? pEngine->getIndex() : 0;
     p.drone  = apvts.getRawParameterValue ("drone")->load() > 0.5f;
     p.lfoSync = apvts.getRawParameterValue ("sync")->load() > 0.5f;
+    p.squareShape = apvts.getRawParameterValue ("square_shape")->load() > 0.5f;
+    p.alternateTuning = apvts.getRawParameterValue ("alternate_tuning")->load() > 0.5f;
+    p.fineLfoHighPass = apvts.getRawParameterValue ("fine_lfo_hp")->load() > 0.5f;
     p.gainDb = apvts.getRawParameterValue ("gain")->load();
 }
 
@@ -239,6 +252,17 @@ void Chord15Processor::setStateInformation (const void* data, int sizeInBytes)
         auto state = juce::ValueTree::fromXml (*xml);
         currentProgram.store (juce::jlimit (0, getNumPrograms() - 1,
                                            static_cast<int> (state.getProperty ("program", 0))));
+        for (auto id : { "square_shape", "alternate_tuning", "fine_lfo_hp" })
+        {
+            if (! state.getChildWithProperty ("id", id).isValid())
+            {
+                juce::ValueTree option ("PARAM");
+                option.setProperty ("id", id, nullptr);
+                option.setProperty ("value", 0.0, nullptr);
+                state.appendChild (option, nullptr);
+            }
+        }
+        state.removeChild (state.getChildWithProperty ("id", "hardware_output"), nullptr);
         apvts.replaceState (state);
     }
 }

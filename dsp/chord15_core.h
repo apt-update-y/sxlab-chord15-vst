@@ -5,8 +5,7 @@
 // Rate note: the hardware's PWM carrier is 48 MHz / 1024 = 46875 Hz, but the
 // update interrupt fires every RCR+1 = 4 periods, so the DSP really runs at
 // 48000000 / 4096 = 11718.75 Hz. Everything above 5.86 kHz aliases -- that is
-// the instrument, not a bug. The core ticks at that rate; the host-rate stream
-// is produced by linear interpolation of the device samples.
+// the instrument, not a bug. Device samples drive the PWM output stage.
 //
 // Everything below is a straight re-implementation of FW-Main/Src/engines/*.c,
 // lfo.c, synth.c, midi.c with the same integer arithmetic, same LUTs and the
@@ -19,6 +18,7 @@
 #include <cstring>
 
 #include "chord15_tables.h"
+#include "chord15_output.h"
 
 namespace chord15 {
 
@@ -49,6 +49,9 @@ struct Params
     int  engine = 0;      // 0 = chord, 1 = chord arp, 2 = scale arp
     bool drone  = true;   // hardware default: free-running drone
     bool lfoSync = false; // LFO rate knob becomes a note-division selector (host transport)
+    bool squareShape = false;
+    bool alternateTuning = false;
+    bool fineLfoHighPass = false;
     float gainDb = 0.0f;
 };
 
@@ -105,8 +108,10 @@ public:
         pb = 8192;
         modWheel = 0;
 
+        pwmOutput = {};
+        fineLfoMemory = 0;
         dcIn = dcOut = 0.0f;
-        devPrev = devCur = 0.0f;
+        devCur = 0.0f;
         acc = 1.0;
         gate = 0.0f;
         gateTarget = 0.0f;
@@ -180,20 +185,24 @@ public:
     {
         setTargets (p);
 
-        acc += ratio_;
+        squareShape = p.squareShape;
+        alternateTuning = p.alternateTuning;
+        fineLfoHighPass = p.fineLfoHighPass;
 
-        if (acc >= 1.0)
+        double area = 0.0;
+        double remaining = ratio_;
+        while (remaining >= 1.0 - acc)
         {
-            acc -= 1.0;
-            devPrev = devCur;
-            devCur  = deviceTick();
+            const double span = 1.0 - acc;
+            area += pwmOutput.render (devCur, acc, 1.0);
+            remaining -= span;
+            acc = 0.0;
+            devCur = deviceTick();
         }
+        area += pwmOutput.render (devCur, acc, acc + remaining);
+        acc += remaining;
 
-        float a = (float) acc;
-        if (a < 0.0f) a = 0.0f;
-        if (a > 1.0f) a = 1.0f;
-
-        float out = devPrev + (devCur - devPrev) * a;
+        float out = static_cast<float> (area / ratio_);
 
         // output stage: gain, DC blocker (the hardware is AC coupled)
         out *= gainLin();
@@ -416,6 +425,16 @@ private:
             }
         }
 
+        if (i == LFO_FINE)
+        {
+            if (fineLfoHighPass)
+            {
+                fineLfoMemory = (fin + fineLfoMemory * 127) >> 7;
+                fin -= fineLfoMemory;
+            }
+            else
+                fineLfoMemory = 0;
+        }
         lfoValue[i] = (int16_t) fin;
         lfoPrevHalf[i] = half;
     }
@@ -531,6 +550,10 @@ private:
         // waveform
         int32_t rawWf = (int32_t) kShape + lfoValue[LFO_WF] + ((int32_t) modWheel << 5);
         rawWf = clamp4095 (rawWf);
+        const bool square = squareShape && rawWf >= 2048;
+        const auto pwm = static_cast<uint16_t> (square ? rawWf - 2048 : 0);
+        if (squareShape && ! square)
+            rawWf *= 2;
         const uint32_t wf = wf_lut[1023 - (rawWf >> 2)];
 
         // base pitch from the last held note (hardware default note 57)
@@ -599,7 +622,7 @@ private:
             while (chPhase[i] >= 1.0) chPhase[i] -= 1.0;
 
             int32_t v = (int32_t) phaseIndex (chPhase[i]);
-            v = waveMorph ((uint32_t) v, wf, false, 0);
+            v = waveMorph ((uint32_t) v, wf, square, pwm);
 
             if (unison > 256)
                 so += v;
@@ -625,6 +648,10 @@ private:
     {
         int32_t rawWf = (int32_t) kShape + lfoValue[LFO_WF] + ((int32_t) modWheel << 5);
         rawWf = clamp4095 (rawWf);
+        const bool square = squareShape && rawWf >= 2048;
+        const auto pwm = static_cast<uint16_t> (square ? rawWf - 2048 : 0);
+        if (squareShape && ! square)
+            rawWf *= 2;
         uint32_t wf = wf_lut[1023 - (rawWf >> 2)];
         wf = (wf * 3500) >> 12;
 
@@ -682,7 +709,7 @@ private:
             while (acPhase[i] >= 1.0) acPhase[i] -= 1.0;
 
             int32_t v = (int32_t) phaseIndex (acPhase[i]);
-            v = waveMorph ((uint32_t) v, wf, false, 0);
+            v = waveMorph ((uint32_t) v, wf, square, pwm);
             v -= 511;
 
             if (drone_)
@@ -705,6 +732,10 @@ private:
     {
         int32_t rawWf = (int32_t) kShape + lfoValue[LFO_WF] + ((int32_t) modWheel << 5);
         rawWf = clamp4095 (rawWf);
+        const bool square = squareShape && rawWf >= 2048;
+        const auto pwm = static_cast<uint16_t> (square ? rawWf - 2048 : 0);
+        if (squareShape && ! square)
+            rawWf *= 2;
         uint32_t wf = wf_lut[1023 - (rawWf >> 2)];
         wf = (wf * 3500) >> 12;
 
@@ -766,11 +797,20 @@ private:
             phinc = (phinc * fpReady) >> 14;
             phinc = (phinc * pbReady) >> 14;
 
+            if (alternateTuning)
+            {
+                const uint32_t root = ((midi_lut[kMidiMax - kMidiBase] * fpReady >> 14) * pbReady) >> 14;
+                const int distance = kMidiMax - note;
+                const int octave = (distance + 11) / 12;
+                const int semitone = (12 - (distance % 12)) % 12;
+                phinc = ((root >> octave) * coarse_lut[semitone + 12]) >> 14;
+            }
+
             arPhase[i] += (double) phinc / 131072.0;
             while (arPhase[i] >= 1.0) arPhase[i] -= 1.0;
 
             int32_t v = (int32_t) phaseIndex (arPhase[i]);
-            v = waveMorph ((uint32_t) v, wf, false, 0);
+            v = waveMorph ((uint32_t) v, wf, square, pwm);
             v -= 511;
             v = (int32_t) (((int64_t) v * arVol[i]));
 
@@ -884,7 +924,10 @@ private:
     // ----------------------------------------------------------------- state
     double hostRate_ = 48000.0, ratio_ = kDeviceRate / 48000.0, acc = 1.0;
     float  smoothCoef_ = 0.01f;
-    float  devPrev = 0.0f, devCur = 0.0f;
+    float  devCur = 0.0f;
+    HardwareOutput pwmOutput;
+    int32_t fineLfoMemory = 0;
+    bool squareShape = false, alternateTuning = false, fineLfoHighPass = false;
     float  dcIn = 0.0f, dcOut = 0.0f;
     float  gate = 0.0f, gateTarget = 0.0f;
     bool   firstTick_ = true;

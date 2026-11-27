@@ -89,7 +89,7 @@ void Chord15LookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& 
                                                const juce::Colour&, bool highlighted, bool down)
 {
     const auto r = b.getLocalBounds().toFloat();
-    if (b.getComponentID() == "presets")
+    if (b.getComponentID() == "menu-button")
     {
         g.setColour (juce::Colour (down ? 0xff24262b : 0xff15171b));
         g.fillRoundedRectangle (r.reduced (0.5f), 3.0f);
@@ -108,7 +108,7 @@ void Chord15LookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& 
 
 void Chord15LookAndFeel::drawButtonText (juce::Graphics& g, juce::TextButton& button, bool highlighted, bool)
 {
-    if (button.getComponentID() == "presets")
+    if (button.getComponentID() == "menu-button")
     {
         g.setColour (highlighted ? c15c::bright : juce::Colour (0xffb9b8b9));
         g.setFont (mono (11.0f, juce::Font::bold));
@@ -203,7 +203,7 @@ Chord15Editor::Chord15Editor (Chord15Processor& p)
     addAndMakeVisible (syncBtn);
     syncAtt = std::make_unique<BtnAtt> (apvts, "sync", syncBtn);
 
-    presetsBtn.setComponentID ("presets");
+    presetsBtn.setComponentID ("menu-button");
     presetsBtn.onClick = [this, editor = juce::Component::SafePointer<Chord15Editor> (this)]
     {
         juce::PopupMenu menu;
@@ -218,6 +218,30 @@ Chord15Editor::Chord15Editor (Chord15Processor& p)
             });
     };
     addAndMakeVisible (presetsBtn);
+    hardwareBtn.setComponentID ("menu-button");
+    hardwareBtn.onClick = [this, editor = juce::Component::SafePointer<Chord15Editor> (this)]
+    {
+        static const char* ids[] = { "square_shape", "alternate_tuning", "fine_lfo_hp" };
+        static const char* labels[] = { "M1: Square / PWM shape",
+                                        "M2: Alternate Scale Arp tuning", "Drone: Fine LFO high-pass" };
+        juce::PopupMenu menu;
+        menu.addSectionHeader ("Hardware startup modes");
+        for (int i = 0; i < 3; ++i)
+            menu.addItem (i + 1, labels[i], true, apvts.getRawParameterValue (ids[i])->load() > 0.5f);
+
+        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&hardwareBtn),
+            [editor] (int item)
+            {
+                if (editor == nullptr || item < 1 || item > 3)
+                    return;
+
+                auto* parameter = editor->apvts.getParameter (ids[item - 1]);
+                parameter->beginChangeGesture();
+                parameter->setValueNotifyingHost (parameter->getValue() > 0.5f ? 0.0f : 1.0f);
+                parameter->endChangeGesture();
+            });
+    };
+    addAndMakeVisible (hardwareBtn);
     resized();
 
     startTimerHz (20);
@@ -412,5 +436,6 @@ void Chord15Editor::resized()
     place (droneBtn,9,switchY[1]-28,20,56);
     place (syncBtn,9,switchY[0]-28,20,56);
     place (presetsBtn, 9, 359, 74, 24);
+    place (hardwareBtn, 90, 359, 76, 24);
     place (knobGain,440,353,36,36);
 }

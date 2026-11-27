@@ -32,11 +32,17 @@ cmake --build build --config Release
 
 - **FINE** and **COARSE** adjust tuning. **UNISON** detunes the oscillators and controls decay in the arp engines. **SHAPE** morphs the wave from triangle to saw. **CHORD** selects the chord or scale, and **SPREAD** sets the oscillator voicing.
 - **CHORD / CHORD ARP / SCALE ARP** are the three engines from v1.5.
-- **DRONE** switches between free-running and note-gated sound.
+- **DRONE** switches between free-running and note-gated sound. New instances start in note-gated mode and wait for MIDI input.
 - **LFO 1–6** modulate COARSE, FINE, UNISON, SHAPE, CHORD and SPREAD respectively. **SPD** sets the rate. **WF** is off at the centre, triangle below it, square above it, and sample & hold near the maximum.
 - **GAIN** sets the output level from −24 to +6 dB.
 
 MIDI supports notes 21–81, pitch bend, CC1 (mod wheel is mixed into SHAPE), and CC123 (all notes off).
+
+**HARDWARE** opens three independent firmware startup modes. They are off by default, saved with the project and kept when loading a factory preset.
+
+- **M1: Square / PWM shape** adds square and variable pulse width to the upper half of **SHAPE**.
+- **M2: Alternate Scale Arp tuning** uses the alternate pitch calculation in **SCALE ARP**.
+- **Drone: Fine LFO high-pass** enables the firmware's high-pass filter on the **FINE** LFO.
 
 ## Differences from the hardware
 
@@ -44,14 +50,13 @@ MIDI supports notes 21–81, pitch bend, CC1 (mod wheel is mixed into SHAPE), an
 - **Buttons.** **DRONE** toggles drone mode. The hardware uses **M1–M3** to recall presets and uses button combinations to switch engines, save presets, select the MIDI channel, and trigger panic. In Chord15, **M1–M3** directly choose **CHORD**, **CHORD ARP**, and **SCALE ARP**. **SYNC** takes the place of **SAVE**.
 - **Presets.** The plugin ships with seven built-in programs. **Hardware M1** uses the original startup settings. The other six are custom sounds for this port. The hardware's M2 and M3 presets and writable EEPROM slots are absent. Open **PRESETS** on the panel or use the host's program menu if available. The host saves the edited parameter values with the project.
 - **Tempo sync.** The firmware uses MIDI Clock. The plugin follows the host's musical position during playback when available. When stopped or when position is unavailable, it keeps cycling at the host tempo (120 BPM if no tempo is supplied). **SPD** selects eight divisions from 16 quarter notes to 1/32. The long divisions are labelled 4, 2 and 1 bar in 4/4.
-- **Audio and MIDI.** The plugin adds output **GAIN**, a digital DC blocker, and a 4 ms gate fade in **CHORD**. It interpolates the device-rate signal to the host sample rate. MIDI events are applied at the start of each processing block. The hardware bootloader is absent.
+- **Audio and MIDI.** The plugin adds output **GAIN**, a digital DC blocker, and a 4 ms gate fade in **CHORD**. It adapts the device-rate signal to the host sample rate. MIDI events are applied at the start of each processing block. The hardware bootloader is absent.
 
 ## Why it sounds lo-fi
 
 The firmware's PWM carrier runs at 46.875 kHz, but the update interrupt fires every `RCR + 1 = 4`
 periods, so the DSP really runs at **48000000 / 4096 = 11718.75 Hz**. Everything above 5.86 kHz
-folds back — this is the character of the instrument, and the port keeps it. Host-rate output is
-produced by linear interpolation between device samples.
+folds back — this is the character of the instrument, and the port keeps it. The output always uses 46.875 kHz PWM followed by two Sallen–Key low-pass sections from the schematic (about 10 kHz and Q ≈ 0.706 each), then DC blocking.
 
 The output is 10 bits per sample (`so` in 0..1023, centre 512), exactly like the PWM DAC.
 
@@ -62,10 +67,10 @@ M1–M3 in this table name offline test scenes. The plugin menu includes only Ha
 | scene | f0 | peak | rms |
 |---|---|---|---|
 | cal_A3 (MIDI note 57) | 220.18 Hz | −2.9 dB | −15.5 dB |
-| cal_A2 (MIDI note 45) | 109.8 Hz | −2.5 dB | −15.5 dB |
-| factory_M1 | 220 + 278 + 335 Hz | −2.6 dB | −14.0 dB |
-| factory_M2 | 221 + 448 Hz | −2.4 dB | −14.0 dB |
-| factory_M3 | 179 / 287 / 363 Hz | −2.8 dB | −13.7 dB |
+| cal_A2 (MIDI note 45) | 109.8 Hz | −2.0 dB | −15.5 dB |
+| factory_M1 | 220 + 278 + 335 Hz | −2.5 dB | −13.9 dB |
+| factory_M2 | 221 + 448 Hz | −2.3 dB | −14.0 dB |
+| factory_M3 | 179 / 287 / 363 Hz | −2.7 dB | −13.7 dB |
 | arp_scale | 221 / 262 / 331 Hz | −1.1 dB | −17.4 dB |
 
 LFO tempo sync (measured period of LFO 1, `tests/lfo_sync.cpp`):
