@@ -339,6 +339,10 @@ Chord15Editor::Chord15Editor (Chord15Processor& p)
     addAndMakeVisible (hardwareBtn);
     resized();
 
+    // exchange() returns the previous value: false means this is the first editor
+    // for this instance, so the boot animation runs once and is skipped on reopen.
+    introFinished = proc.introPlayed.exchange (true);
+
     startTimerHz (20);
     timerCallback();
 }

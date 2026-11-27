@@ -43,6 +43,10 @@ public:
     std::array<std::atomic<int>, 6> lfoLedLevels {};
     std::atomic<float> gateMeter { 0.0f };
 
+    // The boot animation belongs to the first time the editor is opened for this
+    // plugin instance, not to every window open.
+    std::atomic<bool> introPlayed { false };
+
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
 
 private:
